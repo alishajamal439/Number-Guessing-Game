@@ -1,4 +1,3 @@
-
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/guess.dart';
@@ -23,16 +22,26 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE guesses(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             number INTEGER NOT NULL,
             result TEXT NOT NULL,
-            createdAt TEXT NOT NULL
+            createdAt TEXT NOT NULL,
+            gameId INTEGER NOT NULL DEFAULT 0
           )
         ''');
+      },
+      // Version 1 -> 2: purana data mehfooz rehta hai,
+      // purane guesses gameId = 0 ke saath "Older guesses" mein aate hain.
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            'ALTER TABLE guesses ADD COLUMN gameId INTEGER NOT NULL DEFAULT 0',
+          );
+        }
       },
     );
   }

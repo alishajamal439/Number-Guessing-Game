@@ -1,8 +1,13 @@
-
 import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
 import '../database/database_helper.dart';
 import '../models/guess.dart';
+import '../services/score_store.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_widgets.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
@@ -12,78 +17,110 @@ class GameScreen extends StatefulWidget {
 }
 
 class _GameScreenState extends State<GameScreen> {
+  static const String _startMessage = 'Enter a number and make your guess!';
+
   final TextEditingController _controller = TextEditingController();
   final DatabaseHelper _database = DatabaseHelper.instance;
 
-  final int _secretNumber = Random().nextInt(100) + 1;
+  late int _secretNumber;
+  late int _gameId; // is game ki unique ID (history mein grouping ke liye)
 
-  String _message = 'Enter a number and make your guess!';
+  String _message = _startMessage;
   String _result = '';
 
   int _attempts = 0;
-  int _bestScore = 0;
+  int _bestScore = 0; // sab games mein se sab se kam attempts (0 = koi nahi)
   bool _won = false;
-  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _secretNumber = Random().nextInt(100) + 1;
+    _gameId = DateTime.now().millisecondsSinceEpoch;
+    _loadBest();
+  }
+
+  Future<void> _loadBest() async {
+    final best = await ScoreStore.loadBest();
+    if (!mounted) return;
+    setState(() => _bestScore = best);
+  }
 
   Future<void> _checkGuess() async {
-    if (_isSaving) return;
-
-    final guess = int.tryParse(_controller.text.trim());
-
-    if (guess == null || guess < 1 || guess > 100) {
-      setState(() {
-        _message = 'Please enter a number from 1 to 100.';
-      });
-      return;
-    }
-
     if (_won) {
       setState(() {
+        _result = '';
         _message = 'You already won! Start a new game.';
       });
       return;
     }
 
-    _attempts++;
+    final guess = int.tryParse(_controller.text.trim());
 
-    if (guess == _secretNumber) {
-      _result = 'Correct';
-      _message = 'Correct! You guessed the number!';
-      _won = true;
-      _bestScore = _attempts;
-    } else if (guess > _secretNumber) {
-      _result = 'Too High';
-      _message = 'Too High! Try a lower number.';
-    } else {
-      _result = 'Too Low';
-      _message = 'Too Low! Try a higher number.';
+    if (guess == null || guess < 1 || guess > 100) {
+      setState(() {
+        _result = '';
+        _message = 'Please enter a number from 1 to 100.';
+      });
+      return;
     }
 
-    // Update UI immediately
-    setState(() {});
+    setState(() {
+      _attempts++;
+
+      if (guess == _secretNumber) {
+        _result = 'Correct';
+        _message = 'Correct! You guessed it in '
+            '$_attempts ${_attempts == 1 ? 'attempt' : 'attempts'}!';
+        _won = true;
+      } else if (guess > _secretNumber) {
+        _result = 'Too High';
+        _message = 'Too High! Try a lower number.';
+      } else {
+        _result = 'Too Low';
+        _message = 'Too Low! Try a higher number.';
+      }
+    });
+
     _controller.clear();
 
-    // Save guess in database
+    final result = _result;
+    final won = _won;
+    final attempts = _attempts;
+    final gameId = _gameId;
+
+    // Guess database mein save karo
     try {
       await _database.insertGuess(
         Guess(
           number: guess,
-          result: _result,
+          result: result,
           createdAt: DateTime.now().toIso8601String(),
+          gameId: gameId,
         ),
       );
     } catch (e) {
       debugPrint('Database error: $e');
     }
+
+    // Jeetne par best score update karo
+    if (won) {
+      final best = await ScoreStore.saveIfBetter(attempts);
+      if (!mounted) return;
+      setState(() => _bestScore = best);
+    }
   }
 
   void _newGame() {
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const GameScreen(),
-      ),
-    );
+    setState(() {
+      _secretNumber = Random().nextInt(100) + 1;
+      _gameId = DateTime.now().millisecondsSinceEpoch;
+      _attempts = 0;
+      _won = false;
+      _result = '';
+      _message = _startMessage;
+    });
+    _controller.clear();
   }
 
   @override
@@ -94,63 +131,58 @@ class _GameScreenState extends State<GameScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
+
     final Color resultColor = _result == 'Correct'
-        ? Colors.greenAccent
+        ? p.success
         : _result == 'Too High'
-            ? Colors.orangeAccent
-            : Colors.amber;
+            ? p.high
+            : _result == 'Too Low'
+                ? p.low
+                : p.accent;
+
+    final outlineBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(24),
+      borderSide: BorderSide(color: p.outline, width: 3),
+    );
 
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              Color(0xFF100044),
-              Color(0xFF240078),
-              Color(0xFF100044),
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 12, 22, 20),
+      body: GradientBackground(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 12, 22, 20),
+          child: FillScroll(
             child: Column(
               children: [
                 Row(
                   children: [
                     IconButton(
                       onPressed: () => Navigator.pop(context),
-                      icon: const Icon(
-                        Icons.arrow_back_ios,
-                        color: Colors.white,
-                      ),
+                      icon: Icon(Icons.arrow_back_ios, color: p.textPrimary),
                     ),
                     const Spacer(),
-                    const Text(
+                    Text(
                       'Game',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: p.textPrimary,
                         fontSize: 25,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     const Spacer(),
-                    const Text('🏆', style: TextStyle(fontSize: 30)),
+                    const ThemeToggleButton(),
                   ],
                 ),
 
                 const Spacer(),
 
-                const Text('🧠', style: TextStyle(fontSize: 125)),
+                const Text('🧠', style: TextStyle(fontSize: 110)),
 
                 const SizedBox(height: 18),
 
-                const Text(
+                Text(
                   'Enter your guess:',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: p.textPrimary,
                     fontSize: 23,
                     fontWeight: FontWeight.bold,
                   ),
@@ -160,37 +192,35 @@ class _GameScreenState extends State<GameScreen> {
 
                 TextField(
                   controller: _controller,
+                  enabled: !_won,
                   keyboardType: TextInputType.number,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Color(0xFF240078),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(3),
+                  ],
+                  style: TextStyle(
+                    color: p.inputText,
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
                   ),
                   decoration: InputDecoration(
                     hintText: 'Enter a number...',
-                    hintStyle: const TextStyle(color: Colors.black45),
+                    hintStyle: TextStyle(color: p.inputHint),
                     filled: true,
-                    fillColor: Colors.white,
+                    fillColor: p.inputFill,
                     contentPadding: const EdgeInsets.symmetric(
                       vertical: 19,
                       horizontal: 18,
                     ),
-                    suffixIcon: const Icon(
-                      Icons.dialpad,
-                      color: Color(0xFF240078),
-                    ),
-                    border: OutlineInputBorder(
+                    suffixIcon: Icon(Icons.dialpad, color: p.outline),
+                    border: outlineBorder,
+                    enabledBorder: outlineBorder,
+                    focusedBorder: outlineBorder,
+                    disabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(24),
-                      borderSide: const BorderSide(
-                        color: Color(0xFFB66AFF),
-                        width: 3,
-                      ),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: const BorderSide(
-                        color: Color(0xFFB66AFF),
+                      borderSide: BorderSide(
+                        color: p.outline.withValues(alpha: .4),
                         width: 3,
                       ),
                     ),
@@ -204,7 +234,7 @@ class _GameScreenState extends State<GameScreen> {
                   width: double.infinity,
                   height: 64,
                   child: ElevatedButton.icon(
-                    onPressed: _checkGuess,
+                    onPressed: _won ? null : _checkGuess,
                     icon: const Icon(Icons.send_rounded),
                     label: const Text(
                       'Guess',
@@ -214,8 +244,6 @@ class _GameScreenState extends State<GameScreen> {
                       ),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF8B27F5),
-                      foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(28),
                       ),
@@ -229,12 +257,9 @@ class _GameScreenState extends State<GameScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF211064),
+                    color: p.card,
                     borderRadius: BorderRadius.circular(25),
-                    border: Border.all(
-                      color: const Color(0xFF7025F5),
-                      width: 2,
-                    ),
+                    border: Border.all(color: p.border, width: 2),
                   ),
                   child: Row(
                     children: [
@@ -262,28 +287,19 @@ class _GameScreenState extends State<GameScreen> {
                     horizontal: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF32158A),
+                    color: p.cardAlt,
                     borderRadius: BorderRadius.circular(22),
                   ),
                   child: Row(
                     children: [
+                      Expanded(child: _stat(p, '🎯', 'Attempts', '$_attempts')),
+                      Container(width: 1, height: 48, color: p.border),
                       Expanded(
                         child: _stat(
-                          '🎯',
-                          'Attempts',
-                          '$_attempts',
-                        ),
-                      ),
-                      Container(
-                        width: 1,
-                        height: 48,
-                        color: Colors.white24,
-                      ),
-                      Expanded(
-                        child: _stat(
+                          p,
                           '🏆',
                           'Best Score',
-                          '$_bestScore',
+                          _bestScore == 0 ? '-' : '$_bestScore',
                         ),
                       ),
                     ],
@@ -292,13 +308,17 @@ class _GameScreenState extends State<GameScreen> {
 
                 if (_won) ...[
                   const SizedBox(height: 15),
-                  ElevatedButton(
+                  ElevatedButton.icon(
                     onPressed: _newGame,
+                    icon: const Icon(Icons.replay_rounded),
+                    label: const Text('Play Again'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.green,
-                      foregroundColor: Colors.white,
+                      backgroundColor: p.success,
+                      foregroundColor:
+                          Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF052E16)
+                              : Colors.white,
                     ),
-                    child: const Text('Play Again'),
                   ),
                 ],
 
@@ -311,21 +331,18 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
-  Widget _stat(String emoji, String label, String value) {
+  Widget _stat(AppPalette p, String emoji, String label, String value) {
     return Column(
       children: [
         Text(
           '$emoji  $label',
-          style: const TextStyle(
-            color: Colors.white70,
-            fontSize: 14,
-          ),
+          style: TextStyle(color: p.textSecondary, fontSize: 14),
         ),
         const SizedBox(height: 4),
         Text(
           value,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: p.textPrimary,
             fontSize: 25,
             fontWeight: FontWeight.bold,
           ),
